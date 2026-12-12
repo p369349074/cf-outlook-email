@@ -772,7 +772,7 @@ function showAddAccountModal() {
     <div class="form-group"><label class="form-label">${t('邮箱')}</label><input class="form-input" id="mAccEmail" placeholder="example@outlook.com"></div>
     <div class="form-group">
       <label class="form-label">Client ID</label>
-      <input class="form-input" id="mAccClientId" value="${THUNDERBIRD_CLIENT_ID}">
+      <input class="form-input" id="mAccClientId" value="e24bc3c8-1b23-4f6d-b61d-668c42aaf767">
       <div style="font-size:11px;color:var(--text-dim);margin-top:5px;line-height:1.6;background:var(--bg-hover);padding:8px 10px;border-radius:6px;margin-top:8px">
         <b style="color:var(--text-secondary)">${t('什么是 Client ID？')}</b><br>
         ${t('Client ID 是在 Azure 注册的应用标识。不同的 Client ID 有不同的权限配置：')}<br>
