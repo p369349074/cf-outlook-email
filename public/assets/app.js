@@ -564,7 +564,6 @@ function renderAccountRows(accounts) {
     <td style="color:var(--text-muted);max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.remark)}</td>
     <td style="white-space:nowrap">
       <button class="btn btn-sm" onclick="showEditAccountModal(${a.id})">${t('编辑')}</button>
-      ${a.status === 'error' ? `<button class="btn btn-primary btn-sm" onclick="startOAuth(${a.id})">${t('一键授权')}</button>` : ''}
       <button class="btn btn-sm" onclick="testAccount(${a.id},this)">${t('测试')}</button>
       <button class="btn btn-sm" onclick="copyApiCommand(${a.id},this)">${t('API')}</button>
       <button class="btn btn-sm" onclick="exportAccounts([${a.id}])">${t('导出')}</button>
@@ -746,6 +745,7 @@ function searchAccounts(keyword) {
 var THUNDERBIRD_CLIENT_ID = '9e5f94bc-e8a4-4e73-b8be-63364c29d753';
 
 function showAddAccountModal() {
+  const guideLink = `<a href="https://github.com/roseforyou/cf-outlook-email/blob/main/docs/GUIDE.md#自己注册-azure-应用" target="_blank">${t('部署教程')}</a>`;
   showModal(t('添加账号'), `
     <div style="background:var(--primary-bg);border:1px solid var(--border-focus);border-radius:10px;padding:14px;margin-bottom:16px">
       <div style="font-size:13px;color:var(--primary);margin-bottom:8px;font-weight:550">${t('快捷方式：一键授权 Outlook 邮箱')}</div>
@@ -753,6 +753,12 @@ function showAddAccountModal() {
         <input class="form-input" id="mOAuthEmail" placeholder="${t('输入邮箱地址（可选，用于自动登录）')}" style="flex:1">
         <button class="btn btn-primary btn-sm" type="button" onclick="startOAuth()" style="white-space:nowrap">${t('一键授权')}</button>
       </div>
+      <div style="font-size:11px;color:var(--text-dim);margin-top:8px;line-height:1.6">${t('点击后弹出微软登录窗口，授权成功后自动填入 Client ID 和 Refresh Token。<br><b style="color:var(--warning)">⚠️ 网页一键授权需注册自己的 Azure 应用</b>：默认 Thunderbird 公开 ID 仅用于桌面端，无法在网页授权（会报 redirect_uri 错误）。请把下面这个<b>回调地址</b>登记到你的 Azure 应用，并在下方 Client ID 填入你自己的应用 ID。')}</div>
+      <div style="display:flex;gap:6px;align-items:center;margin-top:8px">
+        <input class="form-input" id="oauthRedirect" readonly value="${location.origin}/api/oauth/callback" style="flex:1;font-size:11px;font-family:monospace">
+        <button class="btn btn-sm" type="button" onclick="copyText(document.getElementById('oauthRedirect').value,this)" style="white-space:nowrap">${t('复制回调地址')}</button>
+      </div>
+      <div style="font-size:11px;color:var(--text-dim);margin-top:6px;line-height:1.6">${t('注册步骤见 {link}。若已有现成的 refresh_token，直接用「批量导入」或在下方手动填入即可，无需授权。', { link: guideLink })}</div>
     </div>
     <div style="background:var(--bg-hover);border:1px solid var(--border-light);border-radius:10px;padding:14px;margin-bottom:16px">
       <div style="font-size:13px;color:var(--text-secondary);margin-bottom:8px;font-weight:550">${t('方式二：手动授权（免注册 Azure，用默认 Thunderbird ID）')}</div>
@@ -767,6 +773,14 @@ function showAddAccountModal() {
     <div class="form-group">
       <label class="form-label">Client ID</label>
       <input class="form-input" id="mAccClientId" value="${THUNDERBIRD_CLIENT_ID}">
+      <div style="font-size:11px;color:var(--text-dim);margin-top:5px;line-height:1.6;background:var(--bg-hover);padding:8px 10px;border-radius:6px;margin-top:8px">
+        <b style="color:var(--text-secondary)">${t('什么是 Client ID？')}</b><br>
+        ${t('Client ID 是在 Azure 注册的应用标识。不同的 Client ID 有不同的权限配置：')}<br>
+        · ${t('<b>默认值</b>为 Mozilla Thunderbird 的公开 ID，已配置 Graph Mail.Read 权限，推荐使用')}<br>
+        · ${t('如果你有<b>其他来源的 Client ID</b>（自己注册的 Azure 应用、或别人提供的），也可以替换')}<br>
+        · ${t('注意：仅有 IMAP 权限的 Client ID <b>无法读取邮件</b>（测试连接会成功，但查看邮件报 401）')}<br>
+        · ${t('遇到这种情况，请在编辑页面点"重新授权"切换到 Thunderbird 授权')}
+      </div>
     </div>
     <div class="form-group"><label class="form-label">Refresh Token</label><textarea class="form-textarea" id="mAccToken" rows="3"></textarea></div>
     <div class="form-group"><label class="form-label">${t('密码 (可选)')}</label><input class="form-input" id="mAccPwd"></div>
@@ -791,40 +805,22 @@ function showAddAccountModal() {
   });
 }
 
-let oauthPopup;
-async function startOAuth(id = 0) {
-  const popup = window.open('', '_blank', 'width=600,height=700');
+// OAuth: open popup for Microsoft authorization
+async function startOAuth(loginHintOverride) {
+  const loginHint = loginHintOverride || document.getElementById('mOAuthEmail')?.value?.trim() || '';
+  const clientId = document.getElementById('mAccClientId')?.value?.trim() || THUNDERBIRD_CLIENT_ID;
+  const params = new URLSearchParams();
+  if (clientId) params.set('client_id', clientId);
+  if (loginHint) params.set('login_hint', loginHint);
+
+  const res = await api('/oauth/authorize?' + params.toString());
+  if (!res?.success) { toast(res?.error?.message || t('获取授权链接失败'), 'error'); return; }
+
+  let authUrl = res.data.url;
+  authUrl += '&state=' + encodeURIComponent(res.data.client_id);
+
+  const popup = window.open(authUrl, 'oauth', 'width=600,height=700');
   if (!popup) { toast(t('请允许弹窗，或检查浏览器是否拦截了弹窗'), 'error'); return; }
-  oauthPopup?.close();
-  oauthPopup = popup;
-  const modal = document.getElementById('mAccEmail')?.closest('.modal-overlay');
-  const email = document.getElementById('mOAuthEmail')?.value.trim() || '';
-  const group = Number(document.getElementById('mAccGroup')?.value || 1);
-  try {
-    const res = await api('/oauth/authorize', { method: 'POST', body: JSON.stringify({ id, email, group }) });
-    if (!res?.success) throw new Error(res?.error?.message || t('获取授权链接失败'));
-    if (popup.closed) return;
-    function receive(e) {
-      if (e.origin !== location.origin || e.source !== popup || e.data?.type !== 'oauth-callback') return;
-      if (e.data.error) toast(e.data.error, 'error', 6000);
-      else {
-        modal?.remove();
-        toast(t('授权成功，邮箱已保存'));
-        navigate('accounts');
-      }
-      cleanup();
-    }
-    function cleanup() {
-      clearInterval(timer);
-      window.removeEventListener('message', receive);
-    }
-    const timer = setInterval(() => { if (popup.closed) cleanup(); }, 1000);
-    window.addEventListener('message', receive);
-    popup.location.replace(res.data.url);
-  } catch (err) {
-    popup.close();
-    toast(err.message, 'error');
-  }
 }
 
 // Manual flow (no Azure app needed): open the authorize page with the
@@ -870,6 +866,31 @@ async function exchangeManualCode(btn) {
   toast(t('已获取 Refresh Token 并自动填入'));
 }
 
+// Listen for OAuth callback message from popup
+window.addEventListener('message', function(e) {
+  // Origin check: the callback page is same-origin with us; anything else is
+  // spoofed. Reject before touching e.data so a hostile frame can't smuggle
+  // input into the client_id / refresh_token fields.
+  if (e.origin !== window.location.origin) return;
+  if (e.data?.type !== 'oauth-callback') return;
+  if (e.data.success && e.data.data) {
+    const d = e.data.data;
+    const clientIdInput = document.getElementById('mAccClientId');
+    const tokenInput = document.getElementById('mAccToken');
+    if (clientIdInput) clientIdInput.value = d.client_id || '';
+    if (tokenInput) tokenInput.value = d.refresh_token || '';
+    toast(t('授权成功，已自动填入 Client ID 和 Refresh Token'));
+  } else {
+    const err = e.data.error || t('授权失败');
+    // The most common failure: default Thunderbird client_id rejects the worker's redirect_uri
+    if (/redirect_uri|invalid_request/i.test(err)) {
+      toast(t('授权失败：默认 Client ID 不支持网页授权。请注册自己的 Azure 应用，把弹窗里的回调地址登记进去，并在 Client ID 填入你的应用 ID（详见添加账号弹窗的说明）。'), 'error', 9000);
+    } else {
+      toast(err, 'error', 6000);
+    }
+  }
+});
+
 function showImportModal() {
   showModal(t('批量导入'), `
     <div class="form-group"><label class="form-label">${t('分组')}</label><select class="form-select" id="mImpGroup">${state.groups.map(g => `<option value="${g.id}">${esc(g.name)}</option>`).join('')}</select></div>
@@ -896,16 +917,19 @@ async function showEditAccountModal(id) {
   showModal(t('编辑账号'), `
     ${isError ? `<div style="background:var(--danger-bg);border:1px solid rgba(244,63,94,0.2);border-radius:10px;padding:14px;margin-bottom:16px">
       <div style="font-size:13px;color:var(--danger);font-weight:550">${t('该账号状态异常，Token 可能已过期')}</div>
+      <div style="font-size:11px;color:var(--text-dim);margin-top:4px;line-height:1.6">${t('点击下方"重新授权"获取新 Token。重新授权会使用 Thunderbird Client ID，这是推荐的方式。')}</div>
     </div>` : ''}
     <div style="background:var(--primary-bg);border:1px solid var(--border-focus);border-radius:10px;padding:14px;margin-bottom:16px">
-      <button class="btn btn-primary" type="button" onclick="startOAuth(${a.id})">${t('一键授权')}</button>
-      <details style="margin-top:10px"><summary>${t('手动授权')}</summary>
+      <div style="font-size:13px;color:var(--primary);margin-bottom:8px;font-weight:550">${t('重新授权（刷新 Token / 获取读写权限以删除邮件）')}</div>
+      <div style="font-size:11px;color:var(--text-dim);line-height:1.7;margin-bottom:8px">
+        ${t('⚠️ 默认 Thunderbird ID <b>不支持网页一键授权</b>（会报 redirect_uri 错误），请用「手动授权」：<br>① 点「打开授权页」登录授权 → ② 复制跳转后打不开的 <code>https://localhost?code=...</code> 完整网址 → ③ 点「获取 Token」自动填入下方。')}
+      </div>
       <div style="display:flex;gap:8px;margin-bottom:8px">
         <button class="btn" type="button" onclick="openManualAuth()" style="white-space:nowrap">${t('① 打开授权页')}</button>
         <input class="form-input" id="manualAuthUrl" placeholder="${t('② 粘贴跳转后的完整地址')}" style="flex:1">
         <button class="btn btn-primary" type="button" onclick="exchangeManualCode(this)" style="white-space:nowrap">${t('③ 获取 Token')}</button>
       </div>
-      </details>
+      <div style="font-size:11px;color:var(--text-dim)">${t('有自己的 Azure 应用（已登记回调地址）才可用')} <button class="btn btn-sm" type="button" onclick="startOAuth('${esc(a.email)}')">${t('一键授权')}</button></div>
     </div>
     <div class="form-group"><label class="form-label">${t('邮箱')}</label><input class="form-input" id="mAccEmail" value="${esc(a.email)}"></div>
     <div class="form-group">

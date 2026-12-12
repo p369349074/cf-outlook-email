@@ -1,57 +1,61 @@
 import { Hono } from 'hono';
-import { deleteCookie, getCookie, getSignedCookie, setSignedCookie } from 'hono/cookie';
 import type { Env } from '../types';
-import { authMiddleware } from '../auth';
-import { first, run } from '../db';
-import { MS_AUTHORITY, MS_SCOPE } from '../graph';
-import { ok, badRequest } from '../response';
+import { verifySession } from '../auth';
+import { ok, badRequest, unauthorized } from '../response';
 
+// Default client_id: Mozilla Thunderbird (public). Mail.ReadWrite enables read + delete.
 const DEFAULT_CLIENT_ID = '9e5f94bc-e8a4-4e73-b8be-63364c29d753';
 const TOKEN_URL = 'https://login.microsoftonline.com/common/oauth2/v2.0/token';
-const CALLBACK = '/api/oauth/callback';
-const FLOW = 'ms_oauth';
+
 const oauth = new Hono<{ Bindings: Env }>();
-oauth.use('*', authMiddleware());
 
-oauth.post('/authorize', async (c) => {
-  if (!c.env.MS_CLIENT_ID || !c.env.MS_CLIENT_SECRET) return badRequest('未配置 Microsoft Web 应用');
-  const origin = new URL(c.req.url).origin;
-  if (c.req.header('Origin') !== origin) return badRequest('请求来源无效');
-  const body = await c.req.json<{ id?: number; email?: string; group?: number }>();
-  const id = body.id ?? 0;
-  const group = body.group ?? 1;
-  if (!Number.isSafeInteger(id) || id < 0 || !Number.isSafeInteger(group) || group < 1) {
-    return badRequest('账号或分组无效');
+// Helper: check session from cookie
+async function checkSession(cookieHeader: string | undefined, secret: string): Promise<boolean> {
+  if (!cookieHeader) return false;
+  const cookies = cookieHeader.split(';');
+  for (const c of cookies) {
+    const [name, ...rest] = c.trim().split('=');
+    if (name === 'session') {
+      return verifySession(rest.join('='), secret);
+    }
   }
-  const account = id ? await first<{ email: string }>(c.env.DB, 'SELECT email FROM accounts WHERE id = ?', [id]) : null;
-  if (id && !account) return badRequest('账号不存在');
-  const email = (account?.email || body.email || '').trim().toLowerCase();
-  if (email && !/^[^\s@]{1,64}@[^\s@]{1,190}$/.test(email)) return badRequest('邮箱地址无效');
+  return false;
+}
 
-  const state = crypto.randomUUID();
-  const verifier = crypto.randomUUID() + crypto.randomUUID();
-  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
-  const challenge = btoa(String.fromCharCode(...new Uint8Array(hash)))
-    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  const flow = { state, verifier, id, email, group, expires: Date.now() + 600000 };
-  await setSignedCookie(c, FLOW, JSON.stringify(flow), c.env.COOKIE_SECRET + ':' + getCookie(c, 'session'), {
-    path: CALLBACK, maxAge: 600, httpOnly: true, secure: true, sameSite: 'Lax',
-  });
+// GET /api/oauth/authorize - generate authorization URL
+// Frontend calls this to get the URL, then opens it in a popup/new tab
+oauth.get('/authorize', async (c) => {
+  const loggedIn = await checkSession(c.req.header('Cookie'), c.env.COOKIE_SECRET);
+  if (!loggedIn) return unauthorized();
+
+  const clientId = c.req.query('client_id') || DEFAULT_CLIENT_ID;
+  const loginHint = c.req.query('login_hint') || '';
+
+  // Use the worker's own URL as redirect
+  const baseUrl = new URL(c.req.url);
+  const redirectUri = `${baseUrl.protocol}//${baseUrl.host}/api/oauth/callback`;
 
   const params = new URLSearchParams({
-    client_id: c.env.MS_CLIENT_ID, response_type: 'code', redirect_uri: origin + CALLBACK,
-    scope: MS_SCOPE, state, code_challenge: challenge, code_challenge_method: 'S256',
+    client_id: clientId,
+    response_type: 'code',
+    redirect_uri: redirectUri,
+    scope: 'Mail.ReadWrite offline_access',
+    response_mode: 'query',
   });
-  if (email) params.set('login_hint', email);
-  else params.set('prompt', 'select_account');
-  c.header('Cache-Control', 'no-store');
-  return c.json({ success: true, data: { url: MS_AUTHORITY + '/authorize?' + params } });
+  if (loginHint) params.set('login_hint', loginHint);
+
+  const authUrl = `https://login.microsoftonline.com/common/oauth2/v2.0/authorize?${params.toString()}`;
+
+  return ok({ url: authUrl, client_id: clientId });
 });
 
 // POST /api/oauth/exchange - manual flow: exchange a code obtained via the
 // https://localhost redirect (registered for the Thunderbird public client),
 // so users can authorize WITHOUT registering their own Azure app.
 oauth.post('/exchange', async (c) => {
+  const loggedIn = await checkSession(c.req.header('Cookie'), c.env.COOKIE_SECRET);
+  if (!loggedIn) return unauthorized();
+
   const body = (await c.req.json().catch(() => ({}))) as {
     code?: string;
     client_id?: string;
@@ -88,63 +92,88 @@ oauth.post('/exchange', async (c) => {
   }
 });
 
+// GET /api/oauth/callback - Microsoft redirects here with ?code=
+// This is opened in a browser tab, so we return HTML that posts the result back
 oauth.get('/callback', async (c) => {
-  c.header('Cache-Control', 'no-store');
-  c.header('Referrer-Policy', 'no-referrer');
-  // Only fixed application messages go into the popup, never tokens or provider input.
-  const finish = (error = '') => c.html(`<!doctype html><meta charset="utf-8">
-    <title>Microsoft</title><p>${error || '授权成功，邮箱已保存。'}</p>
-    <a href="/">返回</a>
-    <script>
-      history.replaceState(null, '', location.pathname);
-      if (window.opener) {
-        window.opener.postMessage({type:'oauth-callback', error:${JSON.stringify(error)}}, location.origin);
-        window.close();
-      }
-    </script>`);
-
-  const raw = await getSignedCookie(c, c.env.COOKIE_SECRET + ':' + getCookie(c, 'session'), FLOW);
-  if (!raw) return finish('授权已失效，请重试');
-  const flow = JSON.parse(raw);
-  if (flow.expires < Date.now() || flow.state !== c.req.query('state')) return finish('授权校验失败，请重试');
-  deleteCookie(c, FLOW, { path: CALLBACK, secure: true });
   const code = c.req.query('code');
-  if (!code || c.req.query('error')) return finish('未完成 Microsoft 授权');
-  const { MS_CLIENT_ID, MS_CLIENT_SECRET, DB } = c.env;
-  if (!MS_CLIENT_ID || !MS_CLIENT_SECRET) return finish('未配置 Microsoft Web 应用');
+  const error = c.req.query('error');
+  const errorDesc = c.req.query('error_description');
+
+  if (error) {
+    return c.html(callbackPage(false, `授权失败: ${errorDesc || error}`));
+  }
+
+  if (!code) {
+    return c.html(callbackPage(false, '未收到授权码'));
+  }
+
+  // Exchange code for tokens
+  const baseUrl = new URL(c.req.url);
+  const redirectUri = `${baseUrl.protocol}//${baseUrl.host}/api/oauth/callback`;
+
+  // We need to know which client_id was used. Store it in state param or use default.
+  const clientId = c.req.query('state') || DEFAULT_CLIENT_ID;
 
   try {
-    const response = await fetch(MS_AUTHORITY + '/token', {
-      method: 'POST', redirect: 'error',
+    const tokenRes = await fetch(TOKEN_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
-        client_id: MS_CLIENT_ID, client_secret: MS_CLIENT_SECRET, grant_type: 'authorization_code',
-        redirect_uri: new URL(c.req.url).origin + CALLBACK, code, code_verifier: flow.verifier, scope: MS_SCOPE,
-      }),
+        client_id: clientId,
+        grant_type: 'authorization_code',
+        code: code,
+        redirect_uri: redirectUri,
+        scope: 'Mail.ReadWrite offline_access',
+      }).toString(),
     });
-    const data = await response.json<{ access_token?: string; refresh_token?: string }>();
-    if (!response.ok || !data.access_token || !data.refresh_token) return finish('换取令牌失败，请检查应用配置或重新授权');
 
-    const profile = await fetch('https://graph.microsoft.com/v1.0/me?$select=mail,userPrincipalName', {
-      headers: { Authorization: 'Bearer ' + data.access_token }, redirect: 'error',
-    });
-    if (!profile.ok) return finish('无法核对 Microsoft 邮箱');
-    const me = await profile.json<{ mail?: string; userPrincipalName?: string }>();
-    const email = (me.mail || me.userPrincipalName || '').trim().toLowerCase();
-    if (!email.includes('@') || (flow.email && flow.email !== email)) {
-      return finish('登录邮箱不匹配，未修改账号');
+    const data = (await tokenRes.json()) as Record<string, unknown>;
+
+    if (!tokenRes.ok || !data.refresh_token) {
+      const errMsg = (data.error_description as string) || (data.error as string) || 'Token exchange failed';
+      return c.html(callbackPage(false, `换取令牌失败: ${errMsg}`));
     }
-    const result = flow.id
-      ? await run(DB, `UPDATE accounts SET client_id = ?, refresh_token = ?, status = 'active',
-          updated_at = CURRENT_TIMESTAMP WHERE id = ? AND lower(email) = ?`,
-          [MS_CLIENT_ID, data.refresh_token, flow.id, email])
-      : await run(DB, `INSERT INTO accounts (email, client_id, refresh_token, group_id)
-          SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE lower(email) = ?)`,
-          [email, MS_CLIENT_ID, data.refresh_token, flow.group, email]);
-    if (!result.meta.changes) return finish(flow.id ? '账号已变更，请重试' : '邮箱已存在，请在编辑账号中重新授权');
-    return finish();
-  } catch {
-    return finish('Microsoft 授权或保存失败，请稍后重试');
+
+    // Return success page with token data that the opener window can read
+    return c.html(callbackPage(true, '', {
+      client_id: clientId,
+      refresh_token: data.refresh_token as string,
+    }));
+  } catch (e) {
+    return c.html(callbackPage(false, `网络错误: ${e instanceof Error ? e.message : 'unknown'}`));
   }
 });
+
+// Generate the callback HTML page
+function callbackPage(success: boolean, error: string, data?: { client_id: string; refresh_token: string }): string {
+  const dataJson = data ? JSON.stringify(data) : 'null';
+  return `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>OAuth 授权</title>
+<style>
+  body { font-family: -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; display: flex; align-items: center; justify-content: center; min-height: 100vh; }
+  .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 32px; max-width: 500px; text-align: center; }
+  .success { color: #22c55e; }
+  .error { color: #ef4444; }
+  h2 { margin-bottom: 12px; }
+  p { color: #94a3b8; font-size: 14px; }
+</style></head>
+<body><div class="card">
+  ${success
+    ? '<h2 class="success">授权成功！</h2><p>正在自动填入账号信息，请稍候...</p>'
+    : `<h2 class="error">授权失败</h2><p>${error}</p><p>你可以关闭此窗口重试。</p>`
+  }
+</div>
+<script>
+  var result = { success: ${success}, data: ${dataJson}, error: ${JSON.stringify(error)} };
+  if (window.opener) {
+    // Callback page is same-origin with the opener (both served by this worker),
+    // so target the opener's exact origin instead of '*' - '*' would leak the
+    // long-lived refresh_token to any window that acquired an opener reference.
+    window.opener.postMessage({ type: 'oauth-callback', ...result }, location.origin);
+    setTimeout(function() { window.close(); }, 1500);
+  }
+</script>
+</body></html>`;
+}
 
 export default oauth;

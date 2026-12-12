@@ -1,8 +1,6 @@
-import type { Env, GraphTokenResponse, GraphMailMessage } from './types';
+import type { GraphTokenResponse, GraphMailMessage } from './types';
 import { maskToken } from './utils/validation';
 
-export const MS_AUTHORITY = 'https://login.microsoftonline.com/consumers/oauth2/v2.0';
-export const MS_SCOPE = 'User.Read Mail.ReadWrite offline_access';
 const TOKEN_URL = 'https://login.microsoftonline.com/common/oauth2/v2.0/token';
 const GRAPH_BASE = 'https://graph.microsoft.com/v1.0';
 
@@ -15,21 +13,17 @@ export interface GraphError {
 // Returns new_refresh_token when Microsoft issues a rotated token
 export async function getAccessToken(
   clientId: string,
-  refreshToken: string,
-  env: Env
+  refreshToken: string
 ): Promise<{ token?: string; newRefreshToken?: string; error?: GraphError }> {
   try {
-    const web = !!env.MS_CLIENT_ID && clientId === env.MS_CLIENT_ID;
     const body = new URLSearchParams({
       client_id: clientId,
       grant_type: 'refresh_token',
       refresh_token: refreshToken,
-      scope: web ? MS_SCOPE : 'https://graph.microsoft.com/.default',
+      scope: 'https://graph.microsoft.com/.default',
     });
 
-    if (web && env.MS_CLIENT_SECRET) body.set('client_secret', env.MS_CLIENT_SECRET);
-    const res = await fetch(web ? MS_AUTHORITY + '/token' : TOKEN_URL, {
-      redirect: 'error',
+    const res = await fetch(TOKEN_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: body.toString(),

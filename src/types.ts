@@ -4,8 +4,6 @@ export interface Env {
   ASSETS: Fetcher;
   ADMIN_PASSWORD: string;
   COOKIE_SECRET: string;
-  MS_CLIENT_ID?: string;
-  MS_CLIENT_SECRET?: string;
   GPTMAIL_API_KEY?: string;
 }
 

@@ -57,18 +57,18 @@ export async function runTokenRefresh(env: Env, opts: { force?: boolean } = {}):
   let ok = 0;
   let fail = 0;
   for (const acc of accounts) {
-    const res = await getAccessToken(acc.client_id, acc.refresh_token, env);
+    const res = await getAccessToken(acc.client_id, acc.refresh_token);
     if (res.token) {
       ok++;
       const newToken = res.newRefreshToken && res.newRefreshToken !== acc.refresh_token ? res.newRefreshToken : acc.refresh_token;
       await run(
         db,
-        "UPDATE accounts SET refresh_token = ?, status = 'active', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND refresh_token = ?",
-        [newToken, acc.id, acc.refresh_token]
+        "UPDATE accounts SET refresh_token = ?, status = 'active', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        [newToken, acc.id]
       );
     } else {
       fail++;
-      await run(db, "UPDATE accounts SET status = 'error', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND refresh_token = ?", [acc.id, acc.refresh_token]);
+      await run(db, "UPDATE accounts SET status = 'error', updated_at = CURRENT_TIMESTAMP WHERE id = ?", [acc.id]);
     }
   }
 
@@ -116,15 +116,10 @@ export async function runEmailPush(env: Env, opts: { force?: boolean } = {}): Pr
   let sent = 0;
   let failedAccounts = 0;
   for (const acc of accounts) {
-    const tok = await getAccessToken(acc.client_id, acc.refresh_token, env);
+    const tok = await getAccessToken(acc.client_id, acc.refresh_token);
     if (!tok.token) {
       failedAccounts++;
       continue;
-    }
-
-    if (tok.newRefreshToken && tok.newRefreshToken !== acc.refresh_token) {
-      await run(db, 'UPDATE accounts SET refresh_token = ? WHERE id = ? AND refresh_token = ?',
-        [tok.newRefreshToken, acc.id, acc.refresh_token]);
     }
 
     const stateRow = await first<PushStateRow>(
