@@ -1,0 +1,62 @@
+name: Deploy Outlook Worker
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: outlook-email-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.repository == 'p369349074/cf-outlook-email' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Install dependencies and run checks
+        run: |
+          npm install --global pnpm@10.31.0
+          pnpm install --frozen-lockfile
+          pnpm run build
+          pnpm test
+      - name: Configure the existing D1 binding
+        env:
+          D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+        run: |
+          [[ "$D1_DATABASE_ID" =~ ^[0-9a-f-]{36}$ ]]
+          grep -q REPLACE_WITH_YOUR_DATABASE_ID wrangler.toml.example
+          sed "s/REPLACE_WITH_YOUR_DATABASE_ID/$D1_DATABASE_ID/g" wrangler.toml.example > wrangler.toml
+          pnpm exec wrangler versions upload --dry-run
+      - name: Publish this version without changing domains or schedules
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          : "${CLOUDFLARE_ACCOUNT_ID:?Missing CLOUDFLARE_ACCOUNT_ID secret}"
+          : "${CLOUDFLARE_API_TOKEN:?Missing CLOUDFLARE_API_TOKEN secret}"
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [[ "$latest" != "$GITHUB_SHA" ]]; then
+            echo "Skipping a superseded commit."
+            exit 0
+          fi
+          unset GH_TOKEN
+          output=$(mktemp)
+          WRANGLER_OUTPUT_FILE_PATH="$output" pnpm exec wrangler versions upload \
+            --name outlook-email --keep-vars --tag "${GITHUB_SHA:0:12}" --message "$GITHUB_SHA"
+          version=$(jq -er 'select(.type == "version-upload" and .worker_name == "outlook-email") | .version_id' "$output")
+          [[ "$version" =~ ^[0-9a-f-]{36}$ ]]
+          pnpm exec wrangler versions deploy "$version@100%" --name outlook-email --yes --message "$GITHUB_SHA"
