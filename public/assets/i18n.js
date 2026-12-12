@@ -164,6 +164,8 @@ var I18N_EN = {
   '快捷方式：一键授权 Outlook 邮箱': 'Quick way: one-click OAuth for your Outlook account',
   '输入邮箱地址（可选，用于自动登录）': 'Email address (optional, used as login hint)',
   '一键授权': 'One-Click Auth',
+  '手动授权': 'Manual authorization',
+  '授权成功，邮箱已保存': 'Authorized and saved the mailbox',
   '点击后弹出微软登录窗口，授权成功后自动填入 Client ID 和 Refresh Token。<br><b style="color:var(--warning)">⚠️ 网页一键授权需注册自己的 Azure 应用</b>：默认 Thunderbird 公开 ID 仅用于桌面端，无法在网页授权（会报 redirect_uri 错误）。请把下面这个<b>回调地址</b>登记到你的 Azure 应用，并在下方 Client ID 填入你自己的应用 ID。':
     'Opens a Microsoft sign-in popup; on success the Client ID and Refresh Token are filled in automatically.<br><b style="color:var(--warning)">⚠️ Web one-click auth requires your own Azure app</b>: the default Thunderbird public ID is desktop-only and cannot authorize on the web (redirect_uri error). Register the <b>callback URL</b> below in your Azure app, and put your own app ID in the Client ID field.',
   '复制回调地址': 'Copy callback URL',

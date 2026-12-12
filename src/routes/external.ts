@@ -45,7 +45,7 @@ external.get('/emails', async (c) => {
   if (!acc) return fail('NOT_FOUND', '账号不存在', 404);
   if (acc.status === 'disabled') return fail('DISABLED', '该账号已停用', 400);
 
-  const tok = await getAccessToken(acc.client_id, acc.refresh_token);
+  const tok = await getAccessToken(acc.client_id, acc.refresh_token, c.env);
   if (!tok.token) {
     await run(c.env.DB, "UPDATE accounts SET status = 'error', updated_at = CURRENT_TIMESTAMP WHERE id = ?", [acc.id]);
     return fail('TOKEN_FAILED', tok.error?.message || 'Token 获取失败', 502);

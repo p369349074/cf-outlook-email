@@ -8,10 +8,11 @@ const emails = new Hono<{ Bindings: Env }>();
 
 // Helper: get token and auto-save rotated refresh_token
 async function getTokenAndRefresh(
-  db: D1Database,
+  env: Env,
   acc: AccountRow
 ): Promise<{ token?: string; error?: string }> {
-  const result = await getAccessToken(acc.client_id, acc.refresh_token);
+  const db = env.DB;
+  const result = await getAccessToken(acc.client_id, acc.refresh_token, env);
 
   if (!result.token) {
     await run(db, 'UPDATE accounts SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?', ['error', acc.id]);
@@ -49,7 +50,7 @@ emails.get('/', async (c) => {
   const skip = parseInt(c.req.query('skip') ?? '0', 10);
   const keyword = c.req.query('keyword');
 
-  const tokenResult = await getTokenAndRefresh(c.env.DB, acc);
+  const tokenResult = await getTokenAndRefresh(c.env, acc);
   if (!tokenResult.token) {
     return ok({ items: [], error: tokenResult.error }, 'Graph API 认证失败');
   }
@@ -83,7 +84,7 @@ emails.get('/:messageId', async (c) => {
   const acc = await first<AccountRow>(c.env.DB, 'SELECT * FROM accounts WHERE id = ?', [accountId]);
   if (!acc) return notFound('账号不存在');
 
-  const tokenResult = await getTokenAndRefresh(c.env.DB, acc);
+  const tokenResult = await getTokenAndRefresh(c.env, acc);
   if (!tokenResult.token) {
     return badRequest('Graph API 认证失败');
   }
@@ -124,7 +125,7 @@ emails.get('/:messageId/attachments', async (c) => {
   const messageId = c.req.param('messageId')!;
   const acc = await first<AccountRow>(c.env.DB, 'SELECT * FROM accounts WHERE id = ?', [accountId]);
   if (!acc) return notFound('账号不存在');
-  const tokenResult = await getTokenAndRefresh(c.env.DB, acc);
+  const tokenResult = await getTokenAndRefresh(c.env, acc);
   if (!tokenResult.token) return badRequest('Graph API 认证失败');
   const result = await listAttachments(tokenResult.token, messageId);
   if (result.error) return badRequest(result.error.message);
@@ -139,7 +140,7 @@ emails.get('/:messageId/attachments/:attId', async (c) => {
   const attId = c.req.param('attId')!;
   const acc = await first<AccountRow>(c.env.DB, 'SELECT * FROM accounts WHERE id = ?', [accountId]);
   if (!acc) return notFound('账号不存在');
-  const tokenResult = await getTokenAndRefresh(c.env.DB, acc);
+  const tokenResult = await getTokenAndRefresh(c.env, acc);
   if (!tokenResult.token) return badRequest('Graph API 认证失败');
 
   const result = await getAttachment(tokenResult.token, messageId, attId);
@@ -173,7 +174,7 @@ emails.post('/batch-delete', async (c) => {
   const acc = await first<AccountRow>(c.env.DB, 'SELECT * FROM accounts WHERE id = ?', [accountId]);
   if (!acc) return notFound('账号不存在');
 
-  const tokenResult = await getTokenAndRefresh(c.env.DB, acc);
+  const tokenResult = await getTokenAndRefresh(c.env, acc);
   if (!tokenResult.token) return badRequest('Graph API 认证失败');
 
   // Cap per request: 1 token call + N deletes must stay under the 50-subrequest limit
@@ -200,7 +201,7 @@ emails.delete('/:messageId', async (c) => {
   const acc = await first<AccountRow>(c.env.DB, 'SELECT * FROM accounts WHERE id = ?', [accountId]);
   if (!acc) return notFound('账号不存在');
 
-  const tokenResult = await getTokenAndRefresh(c.env.DB, acc);
+  const tokenResult = await getTokenAndRefresh(c.env, acc);
   if (!tokenResult.token) return badRequest('Graph API 认证失败');
 
   const result = await deleteEmail(tokenResult.token, messageId);

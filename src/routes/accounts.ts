@@ -379,7 +379,7 @@ accounts.post('/:id/test', async (c) => {
   const acc = await first<AccountRow>(c.env.DB, 'SELECT * FROM accounts WHERE id = ?', [id]);
   if (!acc) return notFound('账号不存在');
 
-  const result = await getAccessToken(acc.client_id, acc.refresh_token);
+  const result = await getAccessToken(acc.client_id, acc.refresh_token, c.env);
 
   if (result.token) {
     // Auto-save rotated refresh_token + mark active
